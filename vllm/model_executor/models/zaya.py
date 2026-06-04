@@ -74,6 +74,7 @@ class ResidualScaling(nn.Module):
             torch.zeros(self.config.hidden_size)
         )
 
+        # 第一层没有残差
         if self.not_first_layer:
             self.residual_scale = torch.nn.Parameter(
                 torch.ones(self.config.hidden_size)
@@ -266,12 +267,14 @@ class ZayaDecoderATTLayer(nn.Module):
             if isinstance(self.input_norm, RMSNorm)
             else hidden_states.dtype
         )
+        # 就是在做一个加了bias和scale的残差
         if self.config.scale_residual_merge:
             residual, hidden_states = self.res_scale(residual, hidden_states)
         if residual is not None:
             residual = residual.float() + hidden_states.float()
         else:
             residual = hidden_states.float()
+        # 做一个fp32 的RSMNORM
         hidden_states = _apply_norm_with_fp32_residual(
             self.input_norm, residual, layer_input_dtype
         )
@@ -302,10 +305,13 @@ class ZayaRouter(nn.Module):
 
         # ---- Config / shape ----
         self.config = config
+        # 当前层的层号，奇数层
         self.layer_n = layer_n
+        # 2048
         self.hidden_size = int(hidden_size or config.hidden_size)
         self.layer_number = layer_number if layer_number is not None else 0
         # Reuse existing high-precision knob for router numerics.
+        # fp32 做softmax
         self.router_softmax_fp32 = bool(getattr(config, "zaya_high_prec", False))
 
         # MOD
@@ -318,10 +324,12 @@ class ZayaRouter(nn.Module):
             )
 
         # Expert counts (extra 'skip' expert if MOD)
+        # 多一个跳过专家
         self.num_experts = (num_moe_experts + 1) if self.use_mod else num_moe_experts
         self.topk = int(moe_router_topk)
 
         # Router hidden dim
+        # 256 内部维度
         self.mlp_expansion = int(mlp_expansion)
 
         # ---- Layers ----
@@ -342,6 +350,7 @@ class ZayaRouter(nn.Module):
             and (self.layer_number != zaya_first_layer)
         )
 
+        # EDA权重
         ln_eps = float(getattr(config, "norm_epsilon", 1e-5))
         self.rmsnorm_eda = RMSNorm(self.mlp_expansion, eps=ln_eps)
         if self.use_eda:
@@ -367,9 +376,11 @@ class ZayaRouter(nn.Module):
         )
 
         # Balancing biases
+        # 用于改变负载部分
         self.register_buffer(
             "balancing_biases", torch.zeros(self.num_experts, dtype=torch.float32)
         )
+        # MoE模式下，跳过专家的bias设置为-1，降低跳过的选择倾向（一开始全部跳过）
         if self.use_mod:
             self.balancing_biases[-1] = -1.0
 
@@ -395,33 +406,43 @@ class ZayaRouter(nn.Module):
         S, _ = hidden_states.shape
 
         # eda
+        # 2048 -> 256
         hs = self.down_proj(hidden_states)
+        # 看到上一层MoE选择那个专家，路由特征记忆
+        # 做出更连贯的路由决策
         if self.use_eda and (prev_router_hidden_states is not None):
             hs = hs + prev_router_hidden_states * self.router_states_scale
 
         # Stash the pre-norm states for the caller (this is what Megatron returns)
+        # 保存
         router_hidden_states_next = hs[-S:].clone()
 
         # 2) RMSNorm eda
         hs_norm = self.rmsnorm_eda(hs)
 
         # 3) Expert probability distribution
+        # 输出[S,17] 用3个mlp做路由选择
         logits = self.router_mlp(hs_norm)
         if self.router_softmax_fp32:
             # Keep router selection numerically stable without changing expert
             # compute dtype.
+            # 用fp32进度做softmax
             expert_prob = torch.softmax(logits, dim=-1, dtype=torch.float32)
         else:
             expert_prob = torch.softmax(logits, dim=-1)
 
         # 4) expert choice with balancing biases (biases affect choice only,
         # not the probabilities)
+        # 断开梯度 +  加载负载均很配置
         biased = expert_prob.detach().to(torch.float32) + self.balancing_biases
+        # 在添加了biased的基础上选择topk，选专家会受到bias的影响
+        # 只影响了怎么选，没有影响怎么算，也就是说后续计算权重加权时，还是使用expert_prob
         _, expert_choice_t = torch.topk(biased, self.topk, dim=-1)  # (S, topk)
 
         # 5) If MOD and topk>1, once skip expert is selected, force all
         # subsequent choices to skip as well, but this never happens since we use
         # topk=1.
+        #  选择跳过专家,那么则后续全部选择跳过
         if (self.topk > 1) and self.use_mod:
             skip_idx = self.num_experts - 1
             n_mask = expert_choice_t == skip_idx
@@ -429,6 +450,7 @@ class ZayaRouter(nn.Module):
             expert_choice_t = expert_choice_t.masked_fill(cumsum_mask > 0, skip_idx)
 
         # Gather the probabilities for the selected experts
+        # 概率和输出
         route_prob = torch.gather(expert_prob, dim=1, index=expert_choice_t)
         if route_prob.dtype != hidden_states.dtype:
             route_prob = route_prob.to(hidden_states.dtype)
@@ -436,6 +458,7 @@ class ZayaRouter(nn.Module):
         expert_choice_flat = expert_choice_t.reshape(-1, self.topk)
         route_prob_flat = route_prob.reshape(-1, self.topk)
 
+        # [S,1] [S,1] [S,256]
         return route_prob_flat, expert_choice_flat, router_hidden_states_next
 
 
@@ -454,10 +477,14 @@ class ZayaBlock(nn.Module):
         super().__init__()
         self.config = config
         self.layer_n = layer_n
+        # 2048
         self.hidden_dim = config.hidden_size
+        # 16
         self.num_moe_experts = layer_idx
+        # 256
         self.mlp_expansion = mlp_expansion
 
+        # swiglu 激活函数 + Gate + 无偏执
         assert config.activation_func == "swiglu", "Only SwiGLU activation is supported"
         assert config.gated_linear_unit, "gated_linear_unit must be True"
         assert not config.add_bias_linear, "add_bias_linear must be False"
@@ -487,14 +514,20 @@ class ZayaBlock(nn.Module):
         def _custom_routing_fn(hidden_states, gating_output, topk, renormalize):
             # Routing results are packed into gating_output by forward():
             # columns [:topk] = weights (float), columns [topk:] = ids (float-cast)
+            # 拆包，在FuseMoe中使用将probe 和 indices拆分
             topk_weights = gating_output[:, :topk]
             topk_ids = gating_output[:, topk : 2 * topk].to(torch.int64)
             return topk_weights, topk_ids
 
+        # 这里触发，FusedMoE的init
+        # 在init函数中选择后端
         self.experts = FusedMoE(
+            # MOD 为16+1
             num_experts=self.num_moe_experts,
+            # 1
             top_k=self.topk,
             hidden_size=config.hidden_size,
+            # 4096 / 2
             intermediate_size=ffn_hidden_size // 2,
             renormalize=False,
             custom_routing_function=_custom_routing_fn,
@@ -508,24 +541,43 @@ class ZayaBlock(nn.Module):
         hidden_states: torch.Tensor,
         prev_router_hidden_states: torch.Tensor | None = None,
     ):
+        # 公共路径，走Router
+        # probs [S,1]
+        # indices [S,1]
+        # router_hidden_states_out [S,256]
         probs, indices, router_hidden_states_out = self.router(
             hidden_states,
             prev_router_hidden_states=prev_router_hidden_states,
         )
 
         if self.config.zaya_use_mod:
+            # MOD 新增一个跳过专家，选择跳过专家则不走FFN计算，直接用概率缩放。
+            # MOD 的作用：让"简单 token"跳过昂贵的 FFN 计算，节省推理时间。Router 学到哪些 token
+            # 信息量低，就给它们高概率选跳过专家。
+            # torch.clamp 限制元素在指定的[min,max]区间范围内
             clamped_indices = torch.clamp(indices, min=0, max=self.num_moe_experts - 1)
+            # 打包给FusedMoE
             packed_logits = torch.cat([probs, clamped_indices.to(probs.dtype)], dim=-1)
             hidden_states_experts = self.experts(hidden_states, packed_logits)
+            # probs 是一个标量，如果这个表示是跳过专家的，那么他们的直接逐元素相乘，表示这一层的hidden_states不重要。
+            # 直接缩放
             hidden_states_mod = hidden_states * probs
             if self.tp_size > 1:
+                # 没有经过FusedMoE的TP通信，手动补上
                 hidden_states_mod = tensor_model_parallel_all_reduce(hidden_states_mod)
+            # 看是选了那个专家，只能在hidden_states_experts和hidden_states_mod其中选一个
             mod_mask = indices != self.num_moe_experts
             hidden_states = (mod_mask * hidden_states_experts) + (
                 (~mod_mask) * hidden_states_mod
             )
         else:
+            # 标准MoE
+            # [S, 1+1] = [S, 2]
             packed_logits = torch.cat([probs, indices.to(probs.dtype)], dim=-1)
+            # FusedMoE 内部:
+            #   custom_routing_fn 拆出 weight + expert_id
+            #   每个 token 只激活 1 个 expert
+            #   gate_proj → silu × up_proj → down_proj
             hidden_states = self.experts(hidden_states, packed_logits)
 
         return hidden_states, router_hidden_states_out
@@ -856,12 +908,45 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
         logits = self.logits_processor(self.lm_head, hidden_states)
         return logits
 
+#  checkpoint 文件
+#         │
+#         ▼
+#     vLLM 框架读取 → weights: [("model.embed_tokens.weight", tensor),
+#                               ("model.layers.0.self_attn.cca.linear_q.weight", tensor),
+#                               ("model.layers.1.moe.experts.local_experts.0.linear_fc1.weight", tensor),
+#                               ("model.layers.1.moe.experts.local_experts.0.linear_fc2.weight", tensor),
+#                               ...]
+#         │
+#         ▼
+#     load_weights(weights)
+#         │
+#         ├─ "model.layers.1.moe.experts.local_experts.0.linear_fc1.weight"
+#         │     ├─ 解析前缀: "model.layers.1.moe.experts"
+#         │     ├─ 找到 FusedMoE 实例
+#         │     ├─ expert_id = 0
+#         │     ├─ gate = loaded[:2048, :]  → weight_loader(..., "w1", expert_id=0)
+#         │     └─ up   = loaded[2048:, :]  → weight_loader(..., "w3", expert_id=0)
+#         │
+#         ├─ "model.layers.1.moe.experts.local_experts.0.linear_fc2.weight"
+#         │     └─ → weight_loader(..., "w2", expert_id=0)
+#         │
+#         └─ "model.embed_tokens.weight"
+#               └─ → default_weight_loader(param, loaded)
+
+
+    # 传入checkout文件的全部参数
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         params_dict = dict(self.named_parameters())
+        # {"model.embed_tokens.weight": tensor(...),
+        #  "model.layers.0.self_attn.cca.linear_q.weight": tensor(...),
+        #  "model.layers.1.moe.experts.w13_weight": tensor(...),
+        #  ...}
         buffers_dict = dict(self.named_buffers())
         for key, buffer in buffers_dict.items():
+            # RoPE的缓存不需要从checkpoint中加载
             if "cos_sin_cache" in key:
                 continue
+            # 建立一个查找表
             params_dict[key] = buffer
 
         weights_dict = {}
@@ -871,9 +956,13 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
                     key = key.replace("_A.weight", ".A.weight")
                 elif "_B.weight" in key:
                     key = key.replace("_B.weight", ".B.weight")
+            # 建立权重查找表,zaya不支持LoRA,但是vllm支持.
             weights_dict[key] = loaded_weight
 
         # Build a map from prefix → FusedMoE module for expert weight loading
+        # 对于专家的查找表  
+        # {"model.layers.1.moe.experts":  FusedMoE_instance_1,
+        #  "model.layers.3.moe.experts":  FusedMoE_instance_3,
         fused_moe_modules: dict[str, FusedMoE] = {}
         for name, module in self.named_modules():
             if isinstance(module, FusedMoE):
@@ -894,6 +983,7 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
             disable=disable_tqdm,
         ):
             if "local_experts" in chkpt_weight_name:
+                 # ["model", "layers", "1", "moe", "experts", "local_experts", "0", "linear_fc1", "weight"]
                 parts = chkpt_weight_name.split(".")
 
                 m = re.search(r"\.local_experts\.(\d+)\.", chkpt_weight_name)
@@ -906,6 +996,7 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
                 # Determine FusedMoE param name and shard_id
                 # linear_fc1 = merged gate+up → w13_weight (split into w1, w3)
                 # linear_fc2 = down proj → w2_weight (shard_id w2)
+                # "model.layers.1.moe.experts"
                 fused_moe_prefix = ".".join(parts[:5])
                 fused_moe_module = fused_moe_modules.get(fused_moe_prefix)
                 if fused_moe_module is None:
@@ -916,6 +1007,10 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
                     )
                     continue
 
+                # 将这个linear_fc1的权重拆分加载到fused_moe_weight中
+                # 以为zaya的不符合vllm标准
+                # zaya:[gate|up] [4096,2048]
+                # FusedMoE:[E,4096,2048]
                 if parts[-2] == "linear_fc1":
                     param_name = f"{fused_moe_prefix}.w13_weight"
                     param = params_dict[param_name]
@@ -948,6 +1043,7 @@ class ZayaForCausalLM(nn.Module, HasInnerState, IsHybrid):
                     "WARNING: key {chkpt_weight_name} not in params! Skipping loading"
                 )
                 continue
+            # 其他的用默认的方式加载模型
             param = params_dict[chkpt_weight_name]
             weight_loader = getattr(param, "weight_loader", default_weight_loader)
             weight_loader(param, loaded_weight)

@@ -464,6 +464,7 @@ class FusedMoE(PluggableLayer):
 
         # TODO(bnell): we should not have to create a router if the kernel is
         # monolithic.
+        # 建立路由 
         self.router = create_fused_moe_router(
             top_k=top_k,
             global_num_experts=self.global_num_experts,
@@ -595,6 +596,7 @@ class FusedMoE(PluggableLayer):
         # Storing the runner in the FusedMoE is an intermediate state, eventually
         # the runner will own the FusedMoE layer and provide the execution interface
         # for MoE ops.
+        # 建立runner,根据各种配置来建立runner
         self.runner: MoERunnerInterface = MoERunner(
             layer_name=self.layer_name,
             moe_config=self.moe_config,
@@ -1546,6 +1548,7 @@ class FusedMoE(PluggableLayer):
         router_logits: torch.Tensor,
         input_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
+    # FusedMoE的forward 就是 runner.forward
         return self.runner.forward(
             hidden_states,
             router_logits,
