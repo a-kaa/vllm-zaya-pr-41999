@@ -1,0 +1,134 @@
+================================================================================
+ZayaForCausalLM(
+  (model): ZayaModel(
+    (embed_tokens): VocabParallelEmbedding(num_embeddings=262272, embedding_dim=2048, org_vocab_size=262272, num_embeddings_padded=262272, tp_size=1)
+    (layers): ModuleList(
+      (0): ZayaDecoderATTLayer(
+        (self_attn): ZayaAttention(
+          (qkv): CCA(
+            (linear_q): ReplicatedLinear(in_features=2048, output_features=1024, bias=False)
+            (linear_k): ReplicatedLinear(in_features=2048, output_features=256, bias=False)
+            (val_proj1): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (val_proj2): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (conv_qk): Sequential(
+              (0): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=1280)
+              (1): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=10)
+            )
+          )
+          (o_proj): ReplicatedLinear(in_features=1024, output_features=2048, bias=False)
+          (attn): Attention(head_size=128, num_heads=8, num_kv_heads=2, scale=0.08838834764831845, backend=FlashAttentionImpl)
+          (rotary_emb): RotaryEmbedding(
+            head_size=128, rotary_dim=64, max_position_embeddings=131072, base=5000000, is_neox_style=True
+            (apply_rotary_emb): ApplyRotaryEmb(is_neox_style=True, enable_fp32_compute=False)
+          )
+        )
+        (input_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+        (res_scale): ResidualScaling()
+      )
+      (1): ZayaDecoderMLPLayer(
+        (zaya_block): ZayaBlock(
+          (router): ZayaRouter(
+            (down_proj): ReplicatedLinear(in_features=2048, output_features=256, bias=True)
+            (rmsnorm_eda): RMSNorm(hidden_size=256, eps=1e-05)
+            (non_linearity): GELU(approximate='none')
+            (router_mlp): Sequential(
+              (0): ReplicatedLinear(in_features=256, output_features=256, bias=True)
+              (1): GELU(approximate='none')
+              (2): ReplicatedLinear(in_features=256, output_features=256, bias=True)
+              (3): GELU(approximate='none')
+              (4): ReplicatedLinear(in_features=256, output_features=17, bias=False)
+            )
+          )
+          (experts): FusedMoE(
+            global_num_experts=16, local_num_experts=16, top_k=1, intermediate_size_per_partition=2048, tp_size=1,
+            ep_size=1, 
+            (quant_method): UnquantizedFusedMoEMethod()
+            (base_quant_method): UnquantizedFusedMoEMethod()
+            (runner): MoERunner(
+              (_quant_method): UnquantizedFusedMoEMethod()
+            )
+          )
+        )
+        (input_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+        (res_scale): ResidualScaling()
+      )
+      (2): ZayaDecoderATTLayer(
+        (self_attn): ZayaAttention(
+          (qkv): CCA(
+            (linear_q): ReplicatedLinear(in_features=2048, output_features=1024, bias=False)
+            (linear_k): ReplicatedLinear(in_features=2048, output_features=256, bias=False)
+            (val_proj1): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (val_proj2): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (conv_qk): Sequential(
+              (0): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=1280)
+              (1): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=10)
+            )
+          )
+          (o_proj): ReplicatedLinear(in_features=1024, output_features=2048, bias=False)
+          (attn): Attention(head_size=128, num_heads=8, num_kv_heads=2, scale=0.08838834764831845, backend=FlashAttentionImpl)
+          (rotary_emb): RotaryEmbedding(
+            head_size=128, rotary_dim=64, max_position_embeddings=131072, base=5000000, is_neox_style=True
+            (apply_rotary_emb): ApplyRotaryEmb(is_neox_style=True, enable_fp32_compute=False)
+          )
+        )
+        (input_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+        (res_scale): ResidualScaling()
+      )
+
+      (78): ZayaDecoderATTLayer(
+        (self_attn): ZayaAttention(
+          (qkv): CCA(
+            (linear_q): ReplicatedLinear(in_features=2048, output_features=1024, bias=False)
+            (linear_k): ReplicatedLinear(in_features=2048, output_features=256, bias=False)
+            (val_proj1): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (val_proj2): ReplicatedLinear(in_features=2048, output_features=128, bias=False)
+            (conv_qk): Sequential(
+              (0): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=1280)
+              (1): Conv1d(1280, 1280, kernel_size=(2,), stride=(1,), groups=10)
+            )
+          )
+          (o_proj): ReplicatedLinear(in_features=1024, output_features=2048, bias=False)
+          (attn): Attention(head_size=128, num_heads=8, num_kv_heads=2, scale=0.08838834764831845, backend=FlashAttentionImpl)
+          (rotary_emb): RotaryEmbedding(
+            head_size=128, rotary_dim=64, max_position_embeddings=131072, base=5000000, is_neox_style=True
+            (apply_rotary_emb): ApplyRotaryEmb(is_neox_style=True, enable_fp32_compute=False)
+          )
+        )
+        (input_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+        (res_scale): ResidualScaling()
+      )
+      (79): ZayaDecoderMLPLayer(
+        (zaya_block): ZayaBlock(
+          (router): ZayaRouter(
+            (down_proj): ReplicatedLinear(in_features=2048, output_features=256, bias=True)
+            (rmsnorm_eda): RMSNorm(hidden_size=256, eps=1e-05)
+            (non_linearity): GELU(approximate='none')
+            (router_mlp): Sequential(
+              (0): ReplicatedLinear(in_features=256, output_features=256, bias=True)
+              (1): GELU(approximate='none')
+              (2): ReplicatedLinear(in_features=256, output_features=256, bias=True)
+              (3): GELU(approximate='none')
+              (4): ReplicatedLinear(in_features=256, output_features=17, bias=False)
+            )
+          )
+          (experts): FusedMoE(
+            global_num_experts=16, local_num_experts=16, top_k=1, intermediate_size_per_partition=2048, tp_size=1,
+            ep_size=1, 
+            (quant_method): UnquantizedFusedMoEMethod()
+            (base_quant_method): UnquantizedFusedMoEMethod()
+            (runner): MoERunner(
+              (_quant_method): UnquantizedFusedMoEMethod()
+            )
+          )
+        )
+        (input_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+        (res_scale): ResidualScaling()
+      )
+    )
+    (res_scale): ResidualScaling()
+    (final_norm): RMSNorm(hidden_size=2048, eps=1e-05)
+  )
+  (lm_head): ParallelLMHead(num_embeddings=262272, embedding_dim=2048, org_vocab_size=262272, num_embeddings_padded=262272, tp_size=1)
+  (logits_processor): LogitsProcessor(vocab_size=262272, org_vocab_size=262272, scale=1.0, logits_as_input=False)
+)
+================================================================================

@@ -1,0 +1,32 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug Zaya",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/hsr_debug/study_zaya.py",
+            "python": "/root/miniconda3/envs/vllm-zaya/bin/python",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "skipFiles": [
+                "<built-in>",
+                "**/torch/nn/modules/module.py",
+                "**/torch/_dynamo/**",
+                "**/torch/_inductor/**",
+                "**/torch/fx/**",
+                "**/torch/overrides.py",
+                "**/torch/utils/_**",
+                "**/contextlib.py",
+                "**/threading.py",
+                "**/queue.py"
+            ],
+            "env": {
+                "VLLM_ATTENTION_BACKEND": "TRITON_ATTN_VLLM_V1",
+                "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+                "VLLM_LOGGING_LEVEL": "INFO",
+                "CUDA_VISIBLE_DEVICES": "0"
+            }
+        }
+    ]
+}

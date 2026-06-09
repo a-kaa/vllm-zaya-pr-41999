@@ -268,6 +268,10 @@ class CCA(MambaBase, CustomOp):
 
         # 从V1引擎的调度元数据中提取CCA所需的状态管理信息
         attn_metadata: AttentionMetadata = forward_context.attn_metadata
+        # 这个attn_metadata 不是表示decode信息。
+        # prefill 也需要这些信息，所以不管是decode 还是 prefill都不是走None这一条路线
+        # attn_metadata 这个结构体包含了各种信息，比如prefill多少内容，decode多少内容，在vllm的scheduler中也就是总共多少token？
+        # 当一开始cuda_graph录制的时候走 is None，或者prefiler run内存预测的时候也走这边
         if attn_metadata is not None:
             assert isinstance(attn_metadata, dict)
             # 提取本层的数据
@@ -387,6 +391,8 @@ class CCA(MambaBase, CustomOp):
         hs = hidden_states.unsqueeze(1)  # [S, 1, H]
         batch_size = hs.shape[1]
 
+        # hs:[20,1,2048],seq_len,batch,hidden_status
+        # linear_q : [2048,1024]
         # [S,1,1024]
         # [S,1,256]
         q = self.linear_q(hs)  # [S, B, latent_q_dim]
@@ -412,6 +418,10 @@ class CCA(MambaBase, CustomOp):
         # 按照DP token_num来划分
         # [2,1,1280]
         # [140,1,1280]
+        # qk_packed0[:num_actual_tokens] 这个表示从qk_packed0第一个维度取出num_actual_tokens怎么多
+        # [num_decodes,1,1280] 这是decode的信息
+        # [num_prefill_tokens，1，1280] 这是prefill的信息
+        # 我们这里只有prefill
         qk_packed0_d, qk_packed0_p = torch.split(
             qk_packed0[:num_actual_tokens],
             [num_decodes, num_prefill_tokens],
@@ -419,6 +429,8 @@ class CCA(MambaBase, CustomOp):
         )
         # [2,1,2048]
         # [140,1,2048]
+        # 和上面的qk一样的情况，从hs中取出属于num_decodes的数据，num_prefill_tokens的数据
+        # hs[:num_actual_tokens] 取出hs的第一个维度的前num_actual_tokens
         hs_d, hs_p = torch.split(
             hs[:num_actual_tokens],
             [num_decodes, num_prefill_tokens],
@@ -457,14 +469,19 @@ class CCA(MambaBase, CustomOp):
             # 逐请求循环
             for i in range(len(query_start_loc_p) - 1):
                 start_i, end_i = query_start_loc_p[i], query_start_loc_p[i + 1]
+                # 当只有的prefill的情况下，比如只有一个prefill任务，20个token
+                # 那么就是query_start_loc_p[0]=0 query_start_loc_p[1]=20
+                # 并且只有一个prefill任务时，hs_p = hs2_cur
                 hs2_cur = hs_p[start_i:end_i, :, :]  # [S_cur, B, H]
-                # 这里有问题# [S_cur, B, 1280]
+                # 这里和hs一样，其实只有一个prefill任务时他们也是一样的
+                # # [S_cur, B, 1280]
                 qk_packed0_cur = qk_packed0_p[start_i:end_i, :, :]  # [S_cur, B, H]
                 # [B, 1280, S_cur]
                 qk_packed1_cur = qk_packed0_cur.permute(1, 2, 0)  # [1, H, S_cur]
 
                 # 是否有历史状态，有着使用conv_states 取padding，
                 # 然后从prev_hs，conv_states取上一时刻hs2_cached，qk_packed0_cached
+                # 在短prompt，静态启动vllm的情况下，基本不会进入这个分之
                 if has_initial_states_p[i]:
                     # 如果有（chunk prefill）
                     # 则用上一块的最后一帧填充 [1,1,2048]
@@ -488,12 +505,15 @@ class CCA(MambaBase, CustomOp):
                     )  # [1, H, S_cur + total_padding]
                 else:
                     # 如果没有则是直接填充0
+                    # hs2_cur 的padding是直接挤掉最后一位。也就是[20,:,:] 这一个token的hidden_status，然后在挤入第0个token的位置
+                    # qk_packed2_cur 的padding是真的增加了维度，一列有1280维度，一行有22个token，padding在最前面的位置，第0，1token
                     hs2_cur = F.pad(hs2_cur[:-1], pad=(0, 0, 0, 0, 1, 0))
                     qk_packed2_cur = F.pad(qk_packed1_cur, (self.total_padding, 0))
 
                 # 写入总的prefill数的属于这个token的与分配的hs空间
                 hs2_prefill[start_i:end_i] = hs2_cur
 
+                # 把这一轮的qk_packed保存起来，也就是最后两个[1280,2]
                 conv_states_cur = nn.functional.pad(
                     qk_packed2_cur, (self.cca_time0 - qk_packed2_cur.shape[-1], 0)
                 )
@@ -502,6 +522,9 @@ class CCA(MambaBase, CustomOp):
                 )
 
                 # Computing conv
+                # 经过padding之后，再卷机之后的qk_packed
+                # qk_packed2_cur : [1,1280,22]
+                # qk_packed3_cur : [20,1,1280]
                 qk_packed3_cur = self.conv_qk(qk_packed2_cur).permute(
                     2, 0, 1
                 )  # [S, B, E]
@@ -514,6 +537,10 @@ class CCA(MambaBase, CustomOp):
             )
 
         if has_decode:
+            # padding : 一个batch有可能是固定的8，但是我们的reqest的数量不一定都是8
+            # 所以就出现了padding，在padding的位置我们需要设置为0
+            # 至于为什么不能一个一个去循环，这是因为这是并行计算
+            # 并且torch.where可以保证shape固定
             assert state_indices_tensor_d is not None
             # Generation
             # In generation B and S are actually the same in meaning
@@ -589,7 +616,6 @@ class CCA(MambaBase, CustomOp):
             )
 
             # 上面是conv，接下来的就是hidden_states
-            # 依旧读取是否有slot
             hs2_decode = prev_hs[safe_decode_indices].unsqueeze(1)  # [S, 1, H]
             hs2_decode = torch.where(
                 decode_is_pad.view(-1, 1, 1),
@@ -599,7 +625,10 @@ class CCA(MambaBase, CustomOp):
             if hs2_decode.dtype != hs.dtype:
                 hs2_decode = hs2_decode.to(hs.dtype)
             # 写入对应的缓冲区
+            # 取出上一个token的hs，后续用于生产v
             hs2[:num_decodes] = hs2_decode
+            # hs_d ： 这个是当前step req对应的hs
+            # 更新 new_prev_hs
             new_prev_hs = hs_d[:, 0, :].to(prev_hs.dtype)
             new_prev_hs = torch.where(
                 decode_is_pad.view(-1, 1),
@@ -619,6 +648,7 @@ class CCA(MambaBase, CustomOp):
 
         # Values from the two time streams
         v1 = self.val_proj1(hs)  # [S, B, latent_k_dim/2]
+        # hs2是上一个token的hidden_status
         v2 = self.val_proj2(hs2)
         value = torch.cat([v1, v2], dim=-1).contiguous()
         value = value.view(
@@ -638,6 +668,9 @@ class CCA(MambaBase, CustomOp):
             .view(num_actual_tokens, batch_size, self.num_k_heads, self.head_dim)
             .float()
         )
+        # query 融合了key_base（最开始的self.linear_k(hs)）+ query_pre（这个最开始的self.linear_q(hs)）
+        # key 融合了key_base（最开始的self.linear_k(hs)）+ query_pre（这个最开始的self.linear_q(hs)）
+        # 其实也就是一个残差的感觉，保留一开始的信息
         query, key = self._add_grouped_qk_means_inplace(query, key, query_pre, key_base)
         del query_pre
         del key_base

@@ -211,7 +211,9 @@ class ZayaAttention(nn.Module):
         self.qkv(hidden_states, output_qkv)
         q, k, v = output_qkv.split([self.q_dim, self.k_dim, self.v_dim], dim=-1)
         q, k = self.rotary_emb(position_ids, q, k)
+        # 在attention中hidden_size=q_head*head_size
         attn_output = self.attn(q, k, v)
+        # 1024->2048
         attn_output = self.o_proj(attn_output)
 
         return attn_output

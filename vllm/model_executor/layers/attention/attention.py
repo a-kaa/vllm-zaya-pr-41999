@@ -448,6 +448,7 @@ class Attention(nn.Module, AttentionLayerBase):
             num_tokens = query.shape[0]
             output_shape = torch.Size((num_tokens, self.num_heads * self.head_size_v))
         output = torch.empty(output_shape, dtype=output_dtype, device=query.device)
+        # 在attention源码中，hidden_size=num_heads*head_size_v
         hidden_size = output_shape[-1]
         # Reshape the query, key, and value tensors.
         # NOTE(woosuk): We do this outside the custom op to minimize the
